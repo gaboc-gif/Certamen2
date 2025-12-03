@@ -1,0 +1,344 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Juego 2D - Canvas</title>
+    <link rel="stylesheet" href="{% static 'css/juego.css' %}" />
+  </head>
+  <body>
+    <h1>Juego 2D</h1>
+    <div
+      id="overlayStart"
+      style="
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.6);
+      "
+    >
+      <div
+        style="
+          background: #fff;
+          padding: 24px;
+          border-radius: 8px;
+          text-align: center;
+          min-width: 320px;
+        "
+      >
+        <h2>Selecciona tu personaje</h2>
+        <div
+          style="
+            display: flex;
+            gap: 12px;
+            justify-content: center;
+            margin-top: 12px;
+          "
+        >
+          <button id="btnJugador1" style="padding: 12px 20px">Jugador 1</button>
+          <button id="btnJugador2" style="padding: 12px 20px">Jugador 2</button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="overlayEnd"
+      style="
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.6);
+      "
+    >
+      <div
+        id="endBox"
+        style="
+          background: #fff;
+          padding: 24px;
+          border-radius: 8px;
+          text-align: center;
+          min-width: 320px;
+        "
+      >
+        <h2 id="endTitle">Fin del juego</h2>
+        <p id="endMsg"></p>
+        <button id="btnRestart" style="padding: 8px 12px; margin-top: 12px">
+          Reiniciar
+        </button>
+      </div>
+    </div>
+
+    <canvas
+      id="gameCanvas"
+      width="800"
+      height="600"
+      style="border: 1px solid #000"
+    ></canvas>
+
+    <script>
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d");
+      const imgCache = new Map();
+
+      function loadImg(path) {
+        if (!path) return null;
+        if (imgCache.has(path)) return imgCache.get(path);
+        const i = new Image();
+        i.src = path;
+        imgCache.set(path, i);
+        return i;
+      }
+
+      async function iniciar(tipoSeleccionado) {
+        try {
+          await fetch(
+            `/api/iniciar/?nivel=1&tipo=${encodeURIComponent(tipoSeleccionado)}`
+          );
+        } catch (e) {
+          console.error(e);
+        }
+        document.getElementById("overlayStart").style.display = "none";
+        // empezar el poll a 10Hz
+        pollState();
+        window._pollInterval = setInterval(pollState, 100);
+        window._stopLoop = false;
+        requestAnimationFrame(renderLoop);
+      }
+
+      let latestState = null;
+      let lastPoll = 0;
+
+      async function pollState() {
+        try {
+          const res = await fetch("/api/estado/");
+          const data = await res.json();
+          latestState = data;
+          lastPoll = Date.now();
+          // comprobar estado final
+          if (
+            data &&
+            data.estado &&
+            (data.estado === "VICTORIA" || data.estado === "GAME_OVER")
+          ) {
+            // detener polling y mostrar overlay final
+            if (window._pollInterval) clearInterval(window._pollInterval);
+            window._pollInterval = null;
+            showEndOverlay(data.estado, data);
+          }
+        } catch (e) {
+          console.error("Error en pollState:", e);
+        }
+      }
+
+      // enviar movimiento o acción al servidor
+      function sendAction(direccion) {
+        fetch(`/api/mover/?direccion=${encodeURIComponent(direccion)}`).catch(
+          (e) => console.error(e)
+        );
+      }
+
+      // mapear teclas a direcciones
+      window.addEventListener("keydown", (ev) => {
+        const k = ev.key.toLowerCase();
+        if (["arrowup", "w"].includes(k) || k === "w") {
+          sendAction("arriba");
+          ev.preventDefault();
+        } else if (["arrowdown", "s"].includes(k) || k === "s") {
+          sendAction("abajo");
+          ev.preventDefault();
+        } else if (["arrowleft", "a"].includes(k) || k === "a") {
+          sendAction("izquierda");
+          ev.preventDefault();
+        } else if (["arrowright", "d"].includes(k) || k === "d") {
+          sendAction("derecha");
+          ev.preventDefault();
+        } else if (k === " " || k === "spacebar") {
+          sendAction("disparar");
+          ev.preventDefault();
+        }
+      });
+
+      function renderLoop() {
+        try {
+          if (window._stopLoop) return;
+          const data = latestState;
+          if (!data) {
+            requestAnimationFrame(renderLoop);
+            return;
+          }
+
+          // Use scale = 1 (1 world px == 1 canvas px) for predictable centering
+          const worldW = data.W || 1000;
+          const worldH = data.H || 700;
+          const scale = 1;
+
+          // center camera on player
+          const player = data.jugador || { x: 0, y: 0, ancho: 50, alto: 50 };
+          const camW = canvas.width / scale;
+          const camH = canvas.height / scale;
+          let camX = player.x + (player.ancho || 50) / 2 - camW / 2;
+          let camY = player.y + (player.alto || 50) / 2 - camH / 2;
+          // clamp to world bounds
+          camX = Math.max(0, Math.min(camX, worldW - camW));
+          camY = Math.max(0, Math.min(camY, worldH - camH));
+
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          const toCanvasX = (wx) => (wx - camX) * scale;
+          const toCanvasY = (wy) => (wy - camY) * scale;
+
+          // dibujar paredes
+          // dibujar fondo si existe (intentar mayúsculas / minúsculas)
+          const bgCandidates = [
+            "/static/juego2d/sprites/fondo.png",
+            "/static/juego2d/sprites/Fondo.png",
+            "/static/juego2d/sprites/background.png",
+            "/static/juego2d/sprites/Background.png",
+          ];
+          let bgImg = null;
+          for (const c of bgCandidates) {
+            const tmp = loadImg(c);
+            if (tmp) {
+              bgImg = tmp;
+              break;
+            }
+          }
+          if (bgImg && bgImg.complete) {
+            try {
+              ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+            } catch (e) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+          }
+
+          if (Array.isArray(data.paredes)) {
+            ctx.fillStyle = "#444";
+            for (const p of data.paredes) {
+              ctx.fillRect(
+                toCanvasX(p.x),
+                toCanvasY(p.y),
+                (p.ancho || 1) * scale,
+                (p.largo || 1) * scale
+              );
+            }
+          }
+
+          // objetos
+          if (Array.isArray(data.objetos)) {
+            for (const o of data.objetos) {
+              const img = loadImg(o.imagen);
+              const w = (o.tamano || 40) * scale;
+              const h = (o.tamano || 40) * scale;
+              const cx = toCanvasX(o.x) - w / 2;
+              const cy = toCanvasY(o.y) - h / 2;
+              if (img && img.complete) ctx.drawImage(img, cx, cy, w, h);
+              else {
+                ctx.fillStyle = "orange";
+                ctx.fillRect(cx, cy, w, h);
+              }
+            }
+          }
+
+          // premio
+          if (data.premio) {
+            const pr = data.premio;
+            const img = loadImg(pr.imagen);
+            const w = (pr.tamano || 40) * scale;
+            const h = (pr.tamano || 40) * scale;
+            const cx = toCanvasX(pr.x) - w / 2;
+            const cy = toCanvasY(pr.y) - h / 2;
+            if (img && img.complete) ctx.drawImage(img, cx, cy, w, h);
+            else if (pr.activo) {
+              ctx.fillStyle = "yellow";
+              ctx.fillRect(cx, cy, w, h);
+            }
+          }
+
+          // enemigos
+          if (Array.isArray(data.enemigos)) {
+            for (const e of data.enemigos) {
+              const img = loadImg(e.imagen);
+              const size = e.tamano || 30;
+              const w = size * scale;
+              const h = size * scale;
+              const cx = toCanvasX(e.x);
+              const cy = toCanvasY(e.y);
+              if (img && img.complete) ctx.drawImage(img, cx, cy, w, h);
+              else {
+                ctx.fillStyle = "red";
+                ctx.fillRect(cx, cy, w, h);
+              }
+            }
+          }
+
+          // jugador
+          if (data.jugador) {
+            const j = data.jugador;
+            const img = loadImg(j.imagen);
+            const size = j.tamano || 50;
+            const w = size * scale;
+            const h = size * scale;
+            const cx = toCanvasX(j.x);
+            const cy = toCanvasY(j.y);
+            if (img && img.complete) ctx.drawImage(img, cx, cy, w, h);
+            else {
+              ctx.fillStyle = "green";
+              ctx.fillRect(cx, cy, w, h);
+            }
+          }
+
+          // proyectiles
+          if (Array.isArray(data.proyectiles)) {
+            for (const p of data.proyectiles) {
+              const size = p.tamano || 8;
+              const cx = toCanvasX(p.x) - (size / 2) * scale;
+              const cy = toCanvasY(p.y) - (size / 2) * scale;
+              ctx.fillStyle = "cyan";
+              ctx.fillRect(cx, cy, size * scale, size * scale);
+            }
+          }
+        } catch (e) {
+          console.error("Error en renderLoop:", e);
+        }
+        requestAnimationFrame(renderLoop);
+      }
+
+      function showEndOverlay(estado, data) {
+        const ov = document.getElementById("overlayEnd");
+        const title = document.getElementById("endTitle");
+        const msg = document.getElementById("endMsg");
+        if (estado === "VICTORIA") {
+          title.textContent = "¡Victoria!";
+          msg.textContent = "Has completado el nivel.";
+        } else {
+          title.textContent = "Game Over";
+          msg.textContent = "Has perdido. Intenta de nuevo.";
+        }
+        ov.style.display = "flex";
+        window._stopLoop = true;
+      }
+
+      function setupUI() {
+        const b1 = document.getElementById("btnJugador1");
+        const b2 = document.getElementById("btnJugador2");
+        const br = document.getElementById("btnRestart");
+        b1.addEventListener("click", () => iniciar("jugador1"));
+        b2.addEventListener("click", () => iniciar("jugador2"));
+        br.addEventListener("click", () => {
+          // recargar la página para reiniciar estado simple
+          location.reload();
+        });
+      }
+
+      window.onload = () => {
+        setupUI();
+        // show start overlay (already visible by default)
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,10 @@
+asgiref==3.11.0
+Django==5.2.8
+djangorestframework==3.16.1
+pillow==12.0.0
+sqlparse==0.5.4
+tzdata==2025.2
+
+# Requeridos por el motor (opcional para el render local con OpenCV)
+numpy
+opencv-python-headless
